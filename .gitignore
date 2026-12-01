@@ -47,8 +47,12 @@ docs/CMakeCache.txt
 docs/xml/
 docs/build/
 
-# Build directory
+# Build directories
 build/
+bld/
+output/
+.pixi/
+.jupyterlite.doit.db
 
 # generated kernel specs
 /share/jupyter/kernels/xlua/kernel.json

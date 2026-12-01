@@ -77,16 +77,8 @@ void add_pprint_module(sol::state_view & lua){
         ['nil'] = 1, ['boolean'] = 2, ['number'] = 3, ['string'] = 4, 
         ['table'] = 5, ['function'] = 6, ['thread'] = 7, ['userdata'] = 8
     }
-    -- seems this is the only way to escape these, as lua don't know how to map char '\a' to 'a'
-    local ESCAPE_MAP = {
-    }
-    local ESCAPE_MAP_ORG = {
-        ['\a'] = '\\a', ['\b'] = '\\b', ['\f'] = '\\f', ['\n'] = '\\n', ['\r'] = '\\r',
-        ['\t'] = '\\t', ['\v'] = '\\v', ['\\'] = '\\\\',
-    }
     -- generic utilities
     local function escape(s)
-        s = s:gsub('([%c\\])', ESCAPE_MAP)
         local dq = s:find('"') 
         local sq = s:find("'")
         if dq and sq then
@@ -526,22 +518,6 @@ void setup_io(
     sol::table ilua_table = lua["ilua"];
     sol::table detail_table = ilua_table["detail"];
 
-    lua.script(R""""(
-
-        ilua.detail.__original_print = print
-
-        function print(...)
-            if ilua.config.printer == "print" then
-                ilua.detail.__original_print(...)
-            elseif ilua.config.printer == "pprint" then
-                pprint(...)
-            else
-                error(string.format("%s is an unknown printer", ilua.config.printer))
-            end
-        end
-    )"""");
-
-
     detail_table.set_function("__io_read_custom", [](
        sol::variadic_args /*ingnored args*/
     ) {
@@ -636,8 +612,6 @@ void setup_io(
 
 
 
-        io.stdout = ilua.detail.__stdout_file
-        io.stderr = ilua.detail.__stderr_file
         io.stdin = ilua.detail.__stdin_file
         io.input(ilua.detail.__stdin_file)
         io.output(ilua.detail.__stdout_file)
@@ -728,7 +702,7 @@ void setup_io(
     if (!code_result.valid()) {
         sol::error err = code_result;
         std::cerr << "failed to load string-based script into the program for xio" << err.what() << std::endl;
-        std::cout << "monkeypatch was: " << monkeypatch << std::endl;        throw std::runtime_error(err.what());
+        throw std::runtime_error(err.what());
     }
 
 

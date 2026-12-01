@@ -17,27 +17,21 @@ minutes of past meetings can be found on our
 
 ## Setting up a development environment
 
-First, you need to fork the project. Then setup your environment:
+First, you need to fork the project and install [pixi](https://pixi.sh). Then:
 
 ```bash
-# create a new conda environment
-conda create -f environment-dev.yml
-conda activate xeus-lua
-
 # download xeus-lua from your GitHub fork
 git clone https://github.com/<your-github-username>/xeus-lua.git
+cd xeus-lua
 ```
 
-You may also want to install a C++ compiler, and cmake from conda if they are not
-available on your system.
-
-## Building and installing xeus-lua
+## Building, installing and testing xeus-lua
 
 ```bash
-# Create a directory for building
-mkdir build && cd build
-# Generate the makefile with cmake
-cmake -D CMAKE_BUILD_TYPE=Release -D CMAKE_PREFIX_PATH=$CONDA_PREFIX -D CMAKE_INSTALL_PREFIX=$CONDA_PREFIX -DCMAKE_INSTALL_LIBDIR=lib ..
-# Build and install
-make install -j2
+# build the kernel, install it into the pixi environment and run the tests
+pixi run test
+
+# build and test the WebAssembly kernel
+pixi run -e wasm build-wasm32
+pixi run -e wasm build-wasm64
 ```

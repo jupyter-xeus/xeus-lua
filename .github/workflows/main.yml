@@ -7,140 +7,90 @@ on:
     branches:
     - main
 
-defaults:
-  run:
-    shell: bash -l {0}
-
 jobs:
-  unix:
-
+  native:
+    name: ${{ matrix.os }} (${{ matrix.environment }})
     runs-on: ${{ matrix.os }}
-
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        luajit: [ON, OFF]
-        exclude:
-          - os: macos-latest
-            luajit: ON
-
+        environment: [default]
+        include:
+        - os: ubuntu-latest
+          environment: luajit
     steps:
-      - uses: actions/checkout@v4
+    - uses: actions/checkout@v4
+    - uses: prefix-dev/setup-pixi@v0.9.0
+      with:
+        environments: ${{ matrix.environment }}
+    - name: Build and test
+      run: pixi run -e ${{ matrix.environment }} test
 
-      - name: Install micromamba
-        uses: mamba-org/setup-micromamba@v2
-        with:
-          environment-file: environment-dev.yml
-
-      - name: Make build directory
-        run: mkdir build
-
-      - name: Install luajit
-        shell: bash -l {0}
-        run: micromamba install luajit -c conda-forge -y
-        if: matrix.luajit == 'ON'
-
-      - name: Configure cmake
-        shell: bash -l {0}
-        run: |
-          cmake .. \
-           -DXLUA_WITH_XWIDGETS=ON \
-           -DXLUA_WITH_XCANVAS=ON \
-           -DXEUS_LUA_USE_LUAJIT=${{matrix.luajit}} \
-           -DCMAKE_PREFIX_PATH=$CONDA_PREFIX \
-           -DCMAKE_INSTALL_PREFIX=$CONDA_PREFIX \
-        working-directory: build
-
-      - name: Build
-        shell: bash -l {0}
-        run: make -j8
-        working-directory: build
-
-      - name: Install
-        shell: bash -l {0}
-        run: make install
-        working-directory: build
-
-      - name: Test
-        shell: bash -l {0}
-        run: pytest . -vvv
   win:
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: prefix-dev/setup-pixi@v0.9.0
+      with:
+        environments: default
+    - name: Build
+      run: pixi run build
 
-    runs-on: ${{ matrix.os }}
-
+  # builds the wasm kernel as a conda package against emscripten-forge
+  # and runs it with xeus-tester in node and in a headless browser
+  wasm:
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        os: [ windows-latest ]
-
+        target: [wasm32, wasm64]
     steps:
-      - uses: actions/checkout@v4
+    - uses: actions/checkout@v4
+    - uses: prefix-dev/setup-pixi@v0.9.0
+      with:
+        environments: wasm
+    - name: Build and test
+      run: pixi run -e wasm build-${{ matrix.target }}
+    - name: Upload the package
+      if: matrix.target == 'wasm32'
+      uses: actions/upload-artifact@v4
+      with:
+        name: wasm32-package
+        path: |
+          output/emscripten-wasm32
+          output/noarch
 
-      - name: Install micromamba
-        uses: mamba-org/setup-micromamba@v1
-        with:
-          init-shell: powershell
-          environment-file: environment-dev.yml
-
-      - name: Make build directory
-        run: mkdir build
-
-      - name: Configure cmake
-        shell: powershell
-        run: |
-          cmake .. `
-            -DCMAKE_BUILD_TYPE=Release  `
-            -DDEPENDENCY_SEARCH_PREFIX="%CONDA_PREFIX%\Library" `
-            -DCMAKE_PREFIX_PATH="%CONDA_PREFIX%\Library"
-        working-directory: build
-
-      - name: Build
-        shell: powershell
-        run: cmake --build . --target ALL_BUILD
-        working-directory: build
-
-  emscripten_wasm:
-
+  # JupyterLite site with the wasm32 kernel and the example notebooks
+  lite:
+    needs: wasm
     runs-on: ubuntu-latest
-
-    strategy:
-      fail-fast: false
-
     steps:
-      - uses: actions/checkout@v4
+    - uses: actions/checkout@v4
+    - uses: actions/download-artifact@v4
+      with:
+        name: wasm32-package
+        path: output
+    - uses: prefix-dev/setup-pixi@v0.9.0
+      with:
+        environments: lite
+    - name: Build the site
+      run: pixi run -e lite lite-build
+    - uses: actions/upload-pages-artifact@v3
+      with:
+        path: build/lite
 
-      - name: Install micromamba
-        uses: mamba-org/setup-micromamba@v2
-        with:
-          environment-file: environment-wasm-build.yml
-          environment-name: xeus-lua-wasm-build
-
-      - name: Build xeus-lua
-        run: |
-
-          micromamba create -f environment-wasm-host.yml --platform=emscripten-wasm32
-          mkdir build
-          pushd build
-
-          export PREFIX=$MAMBA_ROOT_PREFIX/envs/xeus-lua-wasm-host
-          export CMAKE_PREFIX_PATH=$PREFIX
-          export CMAKE_SYSTEM_PREFIX_PATH=$PREFIX
-
-          micromamba activate xeus-lua-wasm-build
-
-          emcmake cmake \
-            -DCMAKE_BUILD_TYPE=Release                        \
-            -DCMAKE_PREFIX_PATH=$PREFIX                       \
-            -DCMAKE_INSTALL_PREFIX=$PREFIX                    \
-            -DXEUS_LUA_EMSCRIPTEN_WASM_BUILD=ON               \
-            -DXLUA_WITH_XWIDGETS=ON                           \
-            -DXLUA_USE_SHARED_XWIDGETS=OFF                    \
-            -DXLUA_WITH_XCANVAS=ON                            \
-            -DXLUA_USE_SHARED_XCANVAS=OFF                     \
-            -DLUA_INCLUDE_DIR=$PREFIX/include                 \
-            -DLUA_LIBRARY=$PREFIX/lib/liblua.a                \
-            -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ON            \
-            ..
-
-          make -j5 install
+  deploy:
+    needs: lite
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+    - id: deployment
+      uses: actions/deploy-pages@v4

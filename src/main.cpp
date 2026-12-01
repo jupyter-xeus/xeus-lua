@@ -108,9 +108,6 @@ int main(int argc, char* argv[])
 #ifdef __GNUC__
     std::clog << "registering handler for SIGSEGV" << std::endl;
     signal(SIGSEGV, handler);
-
-    // Registering SIGINT and SIGKILL handlers
-    signal(SIGKILL, stop_handler);
 #endif
     signal(SIGINT, stop_handler);
 

@@ -1,846 +1,530 @@
-#ifndef XLUA_XWIDGETS_HPP
-#define XLUA_XWIDGETS_HPP
+/***************************************************************************
+* Copyright (c) 2021, Thorsten Beier                                       *
+* Copyright (c) 2021, QuantStack                                           *
+*                                                                          *
+* Distributed under the terms of the BSD 3-Clause License.                 *
+*                                                                          *
+* The full license is in the file LICENSE, distributed with this software. *
+****************************************************************************/
 
-#include <vector>
+// Jupyter widgets in pure lua on top of `ilua.comm`: `ilua.widgets`
+//
+//   -- anywidget: the frontend code comes from the kernel
+//   local w = ilua.widgets.anywidget({esm = "export default { render({model, el}) {...} }", count = 0})
+//
+//   -- the standard ipywidgets controls
+//   local s = ilua.widgets.slider({min = 0, max = 10, value = 3})
+//
+//   w.count = 5                                    -- synced to the frontend
+//   w:observe("count", function(value) ... end)    -- changes from the frontend
+//   w:send({some = "message"})                     -- custom messages
+//   w:on_msg(function(content, buffers) ... end)
+//   w:display()                                    -- or make it the last value of a cell
+
+#include <stdexcept>
 #include <string>
-#include <iostream>
-#include <optional>
 
 #include "sol/sol.hpp"
-#include "xeus/xinterpreter.hpp"
-#include "xeus/xguid.hpp"
-
-#include "xproperty/xproperty.hpp"
-
-#include "xwidgets/xslider.hpp"
-#include "xwidgets/xbutton.hpp"
-#include "xwidgets/xbox.hpp"
-#include "xwidgets/xaccordion.hpp"
-#include "xwidgets/xaudio.hpp"
-#include "xwidgets/xcheckbox.hpp"
-#include "xwidgets/xcolor_picker.hpp"
-#include "xwidgets/xcontroller.hpp"
-#include "xwidgets/xdropdown.hpp"
-#include "xwidgets/xhtml.hpp"
-#include "xwidgets/ximage.hpp"
-#include "xwidgets/xlabel.hpp"
-#include "xwidgets/xhtml.hpp"
-#include "xwidgets/xpassword.hpp"
-#include "xwidgets/xplay.hpp"
-#include "xwidgets/xprogress.hpp"
-#include "xwidgets/xradiobuttons.hpp"
-#include "xwidgets/xselectionslider.hpp"
-#include "xwidgets/xtab.hpp"
-#include "xwidgets/xtextarea.hpp"
-#include "xwidgets/xtext.hpp"
-#include "xwidgets/xtogglebutton.hpp"
-#include "xwidgets/xtogglebuttons.hpp"
-#include "xwidgets/xvideo.hpp"
-#include "xwidgets/xvalid.hpp"
-#include "xwidgets/xlink.hpp"
-#include "xwidgets/xoutput.hpp"
-
-
-namespace sol {
-
-        template<template <class> class B, class... P>
-        struct is_container<xw::xmaterialize<B, P...>> : std::false_type {};
-
-        template <>
-        struct is_automagical<xw::xholder> : std::false_type {};
-
-
-        // template <>
-        // struct is_container<std::pair<>> : std::false_type {};
-
-        template <>
-        struct is_container<xw::xholder> : std::false_type {};
-
-        template <>
-        struct is_automagical<xeus::xguid> : std::false_type {};
-
-        template <>
-        struct is_container<xeus::xguid> : std::false_type {};
-
-        template <>
-        struct is_container<std::vector<xw::xholder> > : std::false_type {};
-
-}
 
 namespace xlua
 {
 
-
-#define XLUA_ADD_PROPERTY_WITH_EXPLICIT_NAME(CLS_OBJ,PROPERTY_TYPE,PROPERTY_NAME, MEMBER_NAME)\
-    CLS_OBJ.set(#PROPERTY_NAME, sol::property(\
-        [](xwidgets_type & widget){\
-            return PROPERTY_TYPE(widget.MEMBER_NAME);\
-        }, \
-        [](xwidgets_type & widget, const PROPERTY_TYPE & val){\
-            widget.MEMBER_NAME = val;\
-        })\
-    )
-
-#define XLUA_ADD_PROPERTY(CLS_OBJ,PROPERTY_TYPE,PROPERTY_NAME)\
-    CLS_OBJ.set(#PROPERTY_NAME, sol::property(\
-        [](xwidgets_type & widget){\
-            return PROPERTY_TYPE(widget.PROPERTY_NAME);\
-        }, \
-        [](xwidgets_type & widget, const PROPERTY_TYPE & val){\
-            widget.PROPERTY_NAME = val;\
-        })\
-    )
-
-#define XLUA_ADD_DATA_PROPERTY(CLS_OBJ,PROPERTY_TYPE,PROPERTY_NAME)\
-    CLS_OBJ.set(#PROPERTY_NAME, sol::property(\
-        [](xwidgets_type & widget){\
-            return PROPERTY_TYPE(widget.PROPERTY_NAME);\
-        }, \
-        [](xwidgets_type & widget, const std::string & val){\
-            std::vector<char> data(val.begin(), val.end());\
-            widget.PROPERTY_NAME = data;\
-        })\
-    )
-
-#define XLUA_ADD_INDEX_PROPERTY(CLS_OBJ,PROPERTY_TYPE,PROPERTY_NAME)\
-    CLS_OBJ.set(#PROPERTY_NAME, sol::property(\
-        [](xwidgets_type & widget){\
-            return PROPERTY_TYPE(widget.PROPERTY_NAME) + 1;\
-        }, \
-        [](xwidgets_type & widget, const PROPERTY_TYPE & val){\
-            widget.PROPERTY_NAME = val -1;\
-        })\
-    )
-
-
-#define XLUA_ADD_CONTAINER_PROPERTY(CLS_OBJ,PROPERTY_TYPE,PROPERTY_NAME)\
-    CLS_OBJ.set(#PROPERTY_NAME, sol::property(\
-        [](xwidgets_type & widget){\
-            return PROPERTY_TYPE(widget.PROPERTY_NAME);\
-        }, \
-        [](xwidgets_type & widget, sol::as_table_t<PROPERTY_TYPE> val){\
-            widget.PROPERTY_NAME = val;\
-        })\
-    )
-
-
-
-
-#define XLUA_REGISTER_OBSERVER(CLS_OBJ, PROPERTY_TYPE, PROPERTY_NAME) \
-    CLS_OBJ["register_observer"] = [](xwidgets_type & widget, sol::protected_function function){ \
-        auto callback = [function](const auto& s) { \
-            auto res = function.call(PROPERTY_TYPE(s.PROPERTY_NAME)); \
-            if (!res.valid()) \
-            { \
-                auto & interpreter =  xeus::get_interpreter(); \
-                sol::error err = res; \
-                const auto error_str = err.what(); \
-                interpreter.publish_execution_error(error_str,error_str,std::vector<std::string>(1,error_str)); \
-            } \
-        }; \
-        widget.observe(widget.PROPERTY_NAME.name(), std::function<void(xwidgets_type&)>(callback)); \
-    }; 
-
-#define XLUA_REGISTER_INDEX_OBSERVER(CLS_OBJ, PROPERTY_TYPE, PROPERTY_NAME) \
-    CLS_OBJ["register_observer"] = [](xwidgets_type & widget, sol::protected_function function){ \
-        auto callback = [function](const auto& s) { \
-            auto res = function.call(PROPERTY_TYPE(s.PROPERTY_NAME)+1); \
-            if (!res.valid()) \
-            { \
-                auto & interpreter =  xeus::get_interpreter(); \
-                sol::error err = res; \
-                const auto error_str = err.what(); \
-                interpreter.publish_execution_error(error_str,error_str,std::vector<std::string>(1,error_str)); \
-            } \
-        }; \
-        widget.observe(widget.PROPERTY_NAME.name(), std::function<void(xwidgets_type&)>(callback)); \
-    }; 
-
-#define XLUA_REGISTER_OPTIONAL_INDEX_OBSERVER(CLS_OBJ, PROPERTY_TYPE, PROPERTY_NAME) \
-    CLS_OBJ["register_observer"] = [](xwidgets_type & widget, sol::protected_function function){ \
-        auto callback = [function](const auto& s) { \
-            auto res = function.call(std::optional<int>(s.PROPERTY_NAME).value()+1); \
-            if (!res.valid()) \
-            { \
-                auto & interpreter =  xeus::get_interpreter(); \
-                sol::error err = res; \
-                const auto error_str = err.what(); \
-                interpreter.publish_execution_error(error_str,error_str,std::vector<std::string>(1,error_str)); \
-            } \
-        }; \
-        widget.observe(widget.PROPERTY_NAME.name(), std::function<void(xwidgets_type&)>(callback)); \
-    }; 
-
-
-
-template<class xwidgets_type, class extend_f>
-void register_widget_impl(sol::state_view  & lua, const std::string widget_name, extend_f && extend)
+namespace
 {
-    // get widgets table
-    sol::table ilua_table = lua["ilua"];
-    sol::table widgets_table = ilua_table["widgets"];
-    sol::table detail_table = widgets_table["detail"];
-
-
-    // make usertype metatable
-    sol::usertype<xwidgets_type> xwidgets_lua_type = detail_table.new_usertype<xwidgets_type>(
-        widget_name,
-        // 1 constructors
-        sol::constructors<xwidgets_type()>()
-    );
-    // typical member function that returns a variable
-    xwidgets_lua_type["display"] = &xwidgets_type::display;
-    xwidgets_lua_type["id"] = &xwidgets_type::id;
-
-    xwidgets_lua_type[sol::meta_function::to_string] = [widget_name](xwidgets_type & ){
-        return widget_name;
-    };
-
-    extend(xwidgets_lua_type);
-    detail_table[widget_name] = xwidgets_lua_type;
-}
-
-
-std::string vector_cls_name(const std::string cls_name)
-{
-    std::stringstream ss;
-    ss<<cls_name;
-    ss<<"_vector";
-    return ss.str();
-}
-
-void register_widget_related_types(sol::state_view  & lua)
-{
-    // get widgets table
-    sol::table ilua_table = lua["ilua"];
-    sol::table widgets_table = ilua_table["widgets"];
-    sol::table detail_table = widgets_table["detail"];
-
-    {
-        using binded_type = xeus::xguid;
-        std::string name = "xguid";
-        sol::usertype<binded_type> lua_type = detail_table.new_usertype<binded_type>(name,
-            sol::constructors<binded_type()>()
-        );
-        detail_table[name] = lua_type;
-    }
-
-    // // char vector
-    // {
-    //     using binded_type = std::vector<char>;
-    //     std::string name = vector_cls_name("char");
-    //     sol::usertype<binded_type> xwidgets_lua_type = detail_table.new_usertype<binded_type>(name,
-    //         sol::constructors<binded_type()>()
-    //     );
-    // }
-    // // string vector
-    // {
-    //     using binded_type = std::vector<std::string>;
-    //     std::string name = vector_cls_name("string");
-    //     sol::usertype<binded_type> xwidgets_lua_type = detail_table.new_usertype<binded_type>(name,
-    //         sol::constructors<binded_type()>()
-    //     );
-    // }
-
-}
-
-
-void register_xwidgets_impl(sol::state_view  & lua)
-{
-
-    // get widgets table
-    sol::table ilua_table = lua["ilua"];
-    sol::table widgets_table = ilua_table["widgets"];
-    sol::table detail_table = widgets_table["detail"];
-
-    {
-        using xwidgets_type =  xw::button;
-        register_widget_impl<xwidgets_type>(lua, "xbutton",[](auto && xwidgets_lua_type){
-
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, description);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, tooltip);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, disabled);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, icon);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, button_style);
-
-            //XLUA_ADD_PROPERTY(xwidgets_lua_type, button_style, std::string);
-            xwidgets_lua_type["on_click"] = [](xwidgets_type & widget, sol::protected_function function){
-                auto callback = [function]() {
-                    auto res = function.call();
-                    if (!res.valid())
-                    {
-                        auto & interpreter =  xeus::get_interpreter();
-                        sol::error err = res;
-                        const auto error_str = err.what();
-                        interpreter.publish_execution_error(error_str,error_str,std::vector<std::string>(1,error_str));
-                    }
-                };
-                widget.on_click(typename xwidgets_type::click_callback_type(callback));
-            };
-        });
-    }
-
-    
-    {
-        using xwidgets_type =  xw::slider<double>;
-        register_widget_impl<xwidgets_type>(lua, "xslider",[](auto && xwidgets_lua_type){
-
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, double, min);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, double, max);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, double, value);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, double, step);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, orientation);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, readout);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, readout_format);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, continuous_update);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, disabled);
-
-            XLUA_REGISTER_OBSERVER(xwidgets_lua_type, double, value);
-
-        });
-    }
-
-    {
-        using xwidgets_type = xw::output;
-        const std::string widget_name = "xoutput";
-
-
-         // make usertype metatable
-        sol::usertype<xwidgets_type> xwidgets_lua_type = detail_table.new_usertype<xwidgets_type>(
-            widget_name.c_str(),
-            // 1 constructors
-            sol::constructors<xwidgets_type()>()
-        );
-        // typical member function that returns a variable
-        xwidgets_lua_type["display"] = &xwidgets_type::display;
-        xwidgets_lua_type["capture"] = &xwidgets_type::capture;
-        xwidgets_lua_type["release"] = &xwidgets_type::release;
-        xwidgets_lua_type["captured"] = [](xwidgets_type & widget, sol::protected_function function){
-            widget.capture();
-            auto res = function.call();
-            if (!res.valid())
-            {
-                auto & interpreter =  xeus::get_interpreter();
-                sol::error err = res;
-                const auto error_str = err.what();
-                interpreter.publish_execution_error(error_str,error_str,std::vector<std::string>(1,error_str));
-            }
-            widget.release();
-        };
-        detail_table[widget_name] = xwidgets_lua_type;
-    }
-
-
-
-    {
-        using xwidgets_type =  xw::hbox;
-        register_widget_impl<xwidgets_type>(lua, "xhbox",[](auto && xwidgets_lua_type){
-            xwidgets_lua_type["_add"] = [](xwidgets_type & widget, xeus::xguid id){
-                widget.add(id);
-            };
-        });
-    }
-    {
-        using xwidgets_type =  xw::vbox;
-        register_widget_impl<xwidgets_type>(lua, "xvbox",[](auto && xwidgets_lua_type){
-
-            xwidgets_lua_type["_add"] = [](xwidgets_type & widget, xeus::xguid id){
-                widget.add(id);
-            };
-
-        });
-    }
-
-    {
-        using xwidgets_type =  xw::accordion;
-        register_widget_impl<xwidgets_type>(lua, "xaccordion",[](auto && xwidgets_lua_type){
-
-            xwidgets_lua_type["_add"] = [](xwidgets_type & widget, xeus::xguid id){
-                widget.add(id);
-            };
-
-            xwidgets_lua_type["set_title"] = [](xwidgets_type & widget, std::size_t i, std::string title){
-                widget.set_title(i-1, title);
-            };
-
-        });
-    }
-    {
-        using xwidgets_type =  xw::audio;
-        register_widget_impl<xwidgets_type>(lua, "xaudio",[](auto && xwidgets_lua_type){
-
-            XLUA_ADD_DATA_PROPERTY(xwidgets_lua_type, std::vector<char>,  value);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, autoplay);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, loop);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, controls);
-
-        });
-    }
-    {
-        using xwidgets_type =  xw::checkbox;
-        register_widget_impl<xwidgets_type>(lua, "xcheckbox",[](auto && xwidgets_lua_type){
-
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, value);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, disabled);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, indent);
-
-            XLUA_REGISTER_OBSERVER(xwidgets_lua_type, bool, value);
-
-        });
-    }
-    {
-        using xwidgets_type =  xw::color_picker;
-        register_widget_impl<xwidgets_type>(lua, "xcolor_picker",[](auto && xwidgets_lua_type){
-       
-
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, value);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, disabled);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, concise);
-
-            XLUA_REGISTER_OBSERVER(xwidgets_lua_type, std::string, value);
-
-        });
-    }
-    {
-        using xwidgets_type =  xw::controller;
-        register_widget_impl<xwidgets_type>(lua, "xcontroller",[](auto && xwidgets_lua_type){
-       
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, int, index);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, name);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, mapping);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, connected);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, double, timestamp);
-            //XLUA_ADD_PROPERTY(xwidgets_lua_type, xcontroller_button_list_type, buttons);
-            //XLUA_ADD_PROPERTY(xwidgets_lua_type, xcontroller_axis_list_type, axes);
-
-        });
-    }
-    {
-        using xwidgets_type =  xw::dropdown;
-        register_widget_impl<xwidgets_type>(lua, "xdropdown",[](auto && xwidgets_lua_type){
-       
-            using options_type = typename xwidgets_type::options_type;
-            using value_type = typename xwidgets_type::value_type;
-            using index_type = typename xwidgets_type::index_type;
-
-            XLUA_ADD_INDEX_PROPERTY(xwidgets_lua_type, index_type, index);
-            XLUA_ADD_CONTAINER_PROPERTY(xwidgets_lua_type, options_type, _options_labels);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, description);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, disabled);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, value_type, value);
-
-            XLUA_REGISTER_INDEX_OBSERVER(xwidgets_lua_type, int, index);
-        });
-    }
-    {
-        using xwidgets_type =  xw::html;
-        register_widget_impl<xwidgets_type>(lua, "xhtml",[](auto && xwidgets_lua_type){
-       
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, description);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, value);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, placeholder);
-
-            //XLUA_REGISTER_INDEX_OBSERVER(xwidgets_lua_type, int, index);
-        });
-    }
-    {
-        using xwidgets_type =  xw::image;
-        register_widget_impl<xwidgets_type>(lua, "ximage",[](auto && xwidgets_lua_type){
-
-            XLUA_ADD_DATA_PROPERTY(xwidgets_lua_type, std::vector<char>,  value);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, format);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, width);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, height);
-
-        });
-    }
-    {
-        using xwidgets_type =  xw::label;
-        register_widget_impl<xwidgets_type>(lua, "xlabel",[](auto && xwidgets_lua_type){
-       
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, description);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, value);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, placeholder);
-
-            //XLUA_REGISTER_INDEX_OBSERVER(xwidgets_lua_type, int, index);
-        });
-    }
-    // {
-    //     using xwidgets_type =  xw::numeral<double>;
-    //     register_widget_impl<xwidgets_type>(lua, "xnumeral",[](auto && xwidgets_lua_type){
-
-    //         XLUA_ADD_PROPERTY(xwidgets_lua_type, double, min);
-    //         XLUA_ADD_PROPERTY(xwidgets_lua_type, double, max);
-    //         XLUA_ADD_PROPERTY(xwidgets_lua_type, double, value);
-    //         XLUA_ADD_PROPERTY(xwidgets_lua_type, double, step);
-    //         XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, continuous_update);
-    //         XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, disabled);
-
-    //         XLUA_REGISTER_OBSERVER(xwidgets_lua_type, double, value);
-
-    //     });
-    // }
-    {
-        using xwidgets_type =  xw::password;
-        register_widget_impl<xwidgets_type>(lua, "xpassword",[](auto && xwidgets_lua_type){
-       
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, description);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, value);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, placeholder);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, disabled);
-            
-            XLUA_REGISTER_OBSERVER(xwidgets_lua_type, std::string, value);
-        });
-    }
-    {
-        using xwidgets_type =  xw::play;
-        register_widget_impl<xwidgets_type>(lua, "xplay",[](auto && xwidgets_lua_type){
-
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, double, min);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, double, max);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, double, value);
-
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, double, interval);
-
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, disabled);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, double, step);
-            
-            #if XWIDGETS_VERSION_MAJOR==0 && XWIDGETS_VERSION_MINOR < 28
-                XLUA_ADD_PROPERTY_WITH_EXPLICIT_NAME(xwidgets_lua_type, bool, playing, _playing);
-                XLUA_ADD_PROPERTY_WITH_EXPLICIT_NAME(xwidgets_lua_type, bool, repeat, _repeat);
-            #else
-                XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, playing);
-                XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, repeat);
-            #endif
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, show_repeat);
-
-            XLUA_REGISTER_OBSERVER(xwidgets_lua_type, double, value);
-
-        });
-    }
-    {
-        using xwidgets_type =  xw::progress<double>;
-        register_widget_impl<xwidgets_type>(lua, "xprogress",[](auto && xwidgets_lua_type){
-
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, double, min);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, double, max);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, double, value);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, orientation);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, bar_style);
-
-            XLUA_REGISTER_OBSERVER(xwidgets_lua_type, double, value);
-
-        });
-    }
-    {
-        using xwidgets_type =  xw::selectionslider;
-        register_widget_impl<xwidgets_type>(lua, "xselectionslider",[](auto && xwidgets_lua_type){
-       
-            using options_type = typename xwidgets_type::options_type;
-            using value_type = typename xwidgets_type::value_type;
-            using index_type = typename xwidgets_type::index_type;
-
-            XLUA_ADD_INDEX_PROPERTY(xwidgets_lua_type, index_type, index);
-            XLUA_ADD_CONTAINER_PROPERTY(xwidgets_lua_type, options_type, _options_labels);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, description);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, disabled);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, value_type, value);
-
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, orientation);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, readout);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, continuous_update);
-
-            XLUA_REGISTER_INDEX_OBSERVER(xwidgets_lua_type, int, index);
-        });
-    }
-    {
-        using xwidgets_type =  xw::tab;
-        register_widget_impl<xwidgets_type>(lua, "xtab",[](auto && xwidgets_lua_type){
-
-            using titles_type = typename xwidgets_type::titles_type;
-            #if XWIDGETS_VERSION_MAJOR==0 && XWIDGETS_VERSION_MINOR < 28
-                XLUA_ADD_PROPERTY_WITH_EXPLICIT_NAME(xwidgets_lua_type, titles_type, titles, _titles);
-            #else
-                XLUA_ADD_CONTAINER_PROPERTY(xwidgets_lua_type, titles_type, titles);
-            #endif
-
-            xwidgets_lua_type["_add"] = [](xwidgets_type & widget, xeus::xguid id){
-                widget.add(id);
-            };
-
-            XLUA_REGISTER_OPTIONAL_INDEX_OBSERVER(xwidgets_lua_type, int, selected_index);
-        });
-    }
-    {
-        using xwidgets_type =  xw::text;
-        register_widget_impl<xwidgets_type>(lua, "xtext",[](auto && xwidgets_lua_type){
-
-            using submit_callback_type = typename xwidgets_type::submit_callback_type;
-
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, description);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, value);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, placeholder);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, disabled);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, continuous_update);
-
-            XLUA_REGISTER_OBSERVER(xwidgets_lua_type, std::string, value);
-
-            xwidgets_lua_type["on_submit"] = [](xwidgets_type & widget, sol::protected_function function){
-                auto callback = [function]() {
-                    auto res = function.call();
-                    if (!res.valid())
-                    {
-                        auto & interpreter =  xeus::get_interpreter();
-                        sol::error err = res;
-                        const auto error_str = err.what();
-                        interpreter.publish_execution_error(error_str,error_str,std::vector<std::string>(1,error_str));
-                    }
-                };
-                widget.on_submit(submit_callback_type(callback));
-            };
-
-        });
-    }
-    {
-        using xwidgets_type =  xw::textarea;
-        register_widget_impl<xwidgets_type>(lua, "xtextarea",[](auto && xwidgets_lua_type){
-
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, description);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, value);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, placeholder);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, disabled);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, continuous_update);
-
-            XLUA_REGISTER_OBSERVER(xwidgets_lua_type, std::string, value);
-
-        });
-    }
-
-    {
-        using xwidgets_type =  xw::togglebutton;
-        register_widget_impl<xwidgets_type>(lua, "xtogglebutton",[](auto && xwidgets_lua_type){
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, value);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, disabled);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, tooltip);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, icon);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, button_style);
-
-
-            XLUA_REGISTER_OBSERVER(xwidgets_lua_type, bool, value);
-
-        });
-    }
-    {
-        using xwidgets_type =  xw::togglebuttons;
-        register_widget_impl<xwidgets_type>(lua, "xtogglebuttons",[](auto && xwidgets_lua_type){
-
-       
-            using options_type = typename xwidgets_type::options_type;
-            using value_type = typename xwidgets_type::value_type;
-            using index_type = typename xwidgets_type::index_type;
-
-            XLUA_ADD_INDEX_PROPERTY(xwidgets_lua_type, index_type, index);
-            XLUA_ADD_CONTAINER_PROPERTY(xwidgets_lua_type, options_type, _options_labels);
-
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, description);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, disabled);
-
-            // XLUA_ADD_CONTAINER_PROPERTY(xwidgets_lua_type, std::vector<std::string>, tooltips);
-            // XLUA_ADD_CONTAINER_PROPERTY(xwidgets_lua_type, std::vector<std::string>, icons);
-            // XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, button_style);
-
-            XLUA_REGISTER_OBSERVER(xwidgets_lua_type, std::string, value);
-
-        });
-    }
-    {
-        using xwidgets_type =  xw::video;
-        register_widget_impl<xwidgets_type>(lua, "xvideo",[](auto && xwidgets_lua_type){
-
-            XLUA_ADD_DATA_PROPERTY(xwidgets_lua_type, std::vector<char>,  value);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, format);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, width);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string, height);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, autoplay);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, loop);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, controls);
-
-        });
-    }
-    {
-        using xwidgets_type =  xw::valid;
-        register_widget_impl<xwidgets_type>(lua, "xvalid",[](auto && xwidgets_lua_type){
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, std::string,  readout);
-            XLUA_ADD_PROPERTY(xwidgets_lua_type, bool, value);
-            XLUA_REGISTER_OBSERVER(xwidgets_lua_type, bool, value);
-        });
-    }
-    {
-        using xwidgets_type =  xw::link;
-        sol::usertype<xwidgets_type> xwidgets_lua_type = detail_table.new_usertype<xwidgets_type>(
-            "xlink",
-            sol::factories([](
-                const xeus::xguid id_source,
-                std::string n_source,
-                const xeus::xguid id_target,
-                std::string n_target
-            ){
-                return xwidgets_type(
-                    xw::make_id_holder(id_source),
-                    n_source,
-                    xw::make_id_holder(id_target),
-                    n_target
-                );
-            })
-        );
-        // typical member function that returns a variable
-        xwidgets_lua_type["display"] = &xwidgets_type::display;
-        xwidgets_lua_type["id"] = &xwidgets_type::id;
-        detail_table["xlink"] = xwidgets_lua_type;
-    }
-    {
-        using xwidgets_type =  xw::directional_link;
-        sol::usertype<xwidgets_type> xwidgets_lua_type = detail_table.new_usertype<xwidgets_type>(
-            "xdirectional_link",
-            sol::factories([](
-                const xeus::xguid id_source,
-                std::string n_source,
-                const xeus::xguid id_target,
-                std::string n_target
-            ){
-                return xwidgets_type(
-                    xw::make_id_holder(id_source),
-                    n_source,
-                    xw::make_id_holder(id_target),
-                    n_target
-                );
-            })
-        );
-        // typical member function that returns a variable
-        xwidgets_lua_type["display"] = &xwidgets_type::display;
-        xwidgets_lua_type["id"] = &xwidgets_type::id;
-        detail_table["xdirectional_link"] = xwidgets_lua_type;        
-    }
-}
-
-void extend_xwidgets(sol::state_view  & lua)
-{
-    const std::string extend = R""""(
-local atomic_widgets = {
-    xslider =  ilua.widgets.detail.xslider,
-    xbutton =  ilua.widgets.detail.xbutton,
-    xaudio =  ilua.widgets.detail.xaudio,
-    xcheckbox =  ilua.widgets.detail.xcheckbox,
-    xcolor_picker =  ilua.widgets.detail.xcolor_picker,
-    xcontroller =  ilua.widgets.detail.xcontroller,
-    xdropdown =  ilua.widgets.detail.xdropdown,
-    xhtml =  ilua.widgets.detail.xhtml,
-    ximage =  ilua.widgets.detail.ximage,
-    xlabel =  ilua.widgets.detail.xlabel,
-    xhtml =  ilua.widgets.detail.xhtml,
-    xnumeral =  ilua.widgets.detail.xnumeral,
-    xpassword =  ilua.widgets.detail.xpassword,
-    xplay =  ilua.widgets.detail.xplay,
-    xprogress =  ilua.widgets.detail.xprogress,
-    xradiobuttons =  ilua.widgets.detail.xradiobuttons,
-    xselectionslider =  ilua.widgets.detail.xselectionslider,
-    xtextarea =  ilua.widgets.detail.xtextarea,
-    xtext =  ilua.widgets.detail.xtext,
-    xtogglebutton =  ilua.widgets.detail.xtogglebutton,
-    xtogglebuttons =  ilua.widgets.detail.xtogglebuttons,
-    xvideo =  ilua.widgets.detail.xvideo,
-    xvalid =  ilua.widgets.detail.xvalid,
-    xoutput =  ilua.widgets.detail.xoutput
-}
-
-local layout_widgets = {
-    xvbox = ilua.widgets.detail.xvbox,
-    xhbox = ilua.widgets.detail.xhbox,
-    xtab = ilua.widgets.detail.xtab,
-    xaccordion = ilua.widgets.detail.xaccordion
-}
-local link_widgets = {
-    xlink = ilua.widgets.detail.xlink,
-    xdirectional_link = ilua.widgets.detail.xdirectional_link
-}
-
-
-local concat_tables = function(...)
-    local ret = {}
-    -- tables = table.pack(...)
-    tables = {n = select('#', ...), ...}
-    for i=1,tables.n do
-        t = tables[i]
-        for kw,val in pairs(t) do
-            ret[kw] = val
-        end
-    end
-    
-    return ret
+    // the widget base and anywidget
+    const char* const widget_script = R""""(
+local widgets = ilua.widgets
+local json_array = ilua.json.array
+
+local PROTOCOL_VERSION = "2.1.0"
+local BASE = "@jupyter-widgets/base"
+
+-- accepted versions of the anywidget frontend extension (a semver range)
+widgets.anywidget_version = "*"
+
+-- all open widgets: model id -> widget
+local registry = {}
+
+-- binary values are sent as buffers instead of json: widgets.bytes(some_string)
+local bytes_mt = {}
+function widgets.bytes(data)
+    return setmetatable({data = data}, bytes_mt)
+end
+local function is_bytes(value)
+    return getmetatable(value) == bytes_mt
 end
 
+local function is_widget(value)
+    return type(value) == "table" and rawget(value, "_model_id") ~= nil
+end
 
+-- widgets inside of a state are sent as reference to their model
+local function serialize(value)
+    if type(value) ~= "table" or is_bytes(value) then
+        return value
+    elseif is_widget(value) then
+        return "IPY_MODEL_" .. value._model_id
+    end
+    local result = setmetatable({}, getmetatable(value))
+    for k, v in pairs(value) do
+        result[k] = serialize(v)
+    end
+    return result
+end
 
--- add 
-for k,widget_cls in pairs(layout_widgets) do
-    function widget_cls:add(...)
-        args = {n = select('#', ...), ...}
-        for i=1,args.n do
-            arg = args[i]
-            self:_add(arg:id())
+-- split a state into the json part and the binary buffers
+local function pack_state(state)
+    local packed, paths, buffers = {}, json_array(), {}
+    for k, v in pairs(state) do
+        v = serialize(v)
+        if is_bytes(v) then
+            paths[#paths + 1] = {k}
+            buffers[#buffers + 1] = v.data
+        else
+            packed[k] = v
+        end
+    end
+    return packed, paths, buffers
+end
+
+local Widget = {}
+
+local widget_mt = {
+    -- methods first, then the state: `slider.value`
+    __index = function(self, key)
+        local method = Widget[key]
+        if method ~= nil then
+            return method
+        end
+        return rawget(self, "_state")[key]
+    end,
+    -- `slider.value = 3` updates the state, functions become methods of this widget
+    __newindex = function(self, key, value)
+        if type(value) == "function" then
+            rawset(self, key, value)
+        else
+            self:set(key, value)
+        end
+    end,
+    __tostring = function(self)
+        return string.format("%s(%s)", rawget(self, "_state")._model_name, self._model_id)
+    end
+}
+
+-- Create a widget from its full state. The state has to contain
+-- _model_name, _model_module, _model_module_version and, for
+-- widgets that can be displayed, _view_name, _view_module, _view_module_version.
+function widgets.widget(state)
+    local self = setmetatable({}, widget_mt)
+    rawset(self, "_state", state)
+    rawset(self, "_observers", {})
+    rawset(self, "_msg_handlers", {})
+
+    local packed, paths, buffers = pack_state(state)
+    local comm = ilua.comm.open("jupyter.widget",
+        {state = packed, buffer_paths = paths}, {version = PROTOCOL_VERSION}, buffers)
+    rawset(self, "_comm", comm)
+    rawset(self, "_model_id", comm.id)
+    registry[comm.id] = self
+
+    comm:on_msg(function(data, metadata, buffers)
+        self:_handle_msg(data, buffers)
+    end)
+    comm:on_close(function()
+        registry[self._model_id] = nil
+    end)
+    return self
+end
+
+function Widget:id()
+    return self._model_id
+end
+
+function Widget:get(key)
+    return self._state[key]
+end
+
+function Widget:set(key, value)
+    self._state[key] = value
+    local packed, paths, buffers = pack_state({[key] = value})
+    self._comm:send({method = "update", state = packed, buffer_paths = paths}, {}, buffers)
+    self:_notify(key, value)
+end
+
+function Widget:_notify(key, value)
+    for _, observer in ipairs(self._observers) do
+        if observer.key == nil or observer.key == key then
+            observer.callback(value, key, self)
         end
     end
 end
 
--- add factory function
-for k,widget_cls in pairs( concat_tables( layout_widgets, atomic_widgets)) do
-    ilua.widgets[k:sub(2)] = function(options) 
-        options = options or {}
-        w = widget_cls.new()
-        for kw,val in pairs(options) do
-            if w[kw] ~= nil then
-                w[kw] = val
-            else
-                error(k.." has no attribute `"..kw.."`")
+-- observe(callback) or observe(key, callback): callback(value, key, widget)
+function Widget:observe(key, callback)
+    if callback == nil then
+        key, callback = nil, key
+    end
+    table.insert(self._observers, {key = key, callback = callback})
+end
+
+-- changes of `value`
+function Widget:register_observer(callback)
+    self:observe("value", callback)
+end
+
+-- custom messages from the frontend: callback(content, buffers, widget)
+function Widget:on_msg(callback)
+    table.insert(self._msg_handlers, callback)
+end
+
+-- send a custom message to the frontend
+function Widget:send(content, buffers)
+    self._comm:send({method = "custom", content = content}, {}, buffers or {})
+end
+
+function Widget:_send_state()
+    local packed, paths, buffers = pack_state(self._state)
+    self._comm:send({method = "update", state = packed, buffer_paths = paths}, {}, buffers)
+end
+
+function Widget:_handle_msg(data, buffers)
+    if data.method == "update" then
+        local state = data.state or {}
+        for i, path in ipairs(data.buffer_paths or {}) do
+            if #path == 1 then
+                state[path[1]] = widgets.bytes(buffers[i])
             end
         end
-        return w
+        for key, value in pairs(state) do
+            self._state[key] = value
+        end
+        for key, value in pairs(state) do
+            self:_notify(key, value)
+        end
+    elseif data.method == "request_state" then
+        self:_send_state()
+    elseif data.method == "custom" then
+        for _, handler in ipairs(self._msg_handlers) do
+            handler(data.content, buffers, self)
+        end
     end
 end
 
--- add factory function
-for k,widget_cls in pairs( link_widgets) do
-    ilua.widgets[k:sub(2)] = function(widget_a, property_a, widget_b, property_b) 
-        w = widget_cls.new(widget_a:id(), property_a, widget_b:id(), property_b)
-        return w
-    end
+function Widget:mime_bundle_repr()
+    return {
+        ["text/plain"] = tostring(self),
+        ["application/vnd.jupyter.widget-view+json"] = {
+            version_major = 2, version_minor = 0, model_id = self._model_id
+        }
+    }
 end
 
-for k,widget_cls in pairs( concat_tables( link_widgets, layout_widgets, atomic_widgets)) do
-    mc = getmetatable(widget_cls)
-    function mc.__tostring(...)
-        return k
-    end
+function Widget:display()
+    ilua.display.display(self)
 end
+
+function Widget:close()
+    registry[self._model_id] = nil
+    self._comm:close()
+end
+
+local function merge(...)
+    local result = {}
+    for _, t in ipairs({...}) do
+        for k, v in pairs(t) do
+            result[k] = v
+        end
+    end
+    return result
+end
+widgets.detail = {merge = merge}
+
+function widgets.layout(state)
+    return widgets.widget(merge({
+        _model_name = "LayoutModel", _model_module = BASE, _model_module_version = "2.0.0",
+        _view_name = "LayoutView", _view_module = BASE, _view_module_version = "2.0.0"
+    }, state or {}))
+end
+
+-- a widget that can be displayed, it has a layout
+function widgets.dom_widget(state)
+    state.layout = state.layout or widgets.layout()
+    return widgets.widget(state)
+end
+
+-- anywidget: `esm` is the javascript module of the widget, `css` its optional
+-- stylesheet, every other option is part of the synced state
+function widgets.anywidget(options)
+    local state = {
+        _model_name = "AnyModel", _model_module = "anywidget",
+        _model_module_version = widgets.anywidget_version,
+        _view_name = "AnyView", _view_module = "anywidget",
+        _view_module_version = widgets.anywidget_version
+    }
+    for key, value in pairs(options or {}) do
+        if key == "esm" or key == "css" then
+            key = "_" .. key
+        end
+        state[key] = value
+    end
+    if state._esm == nil then
+        error("anywidget needs the javascript module of the widget: {esm = ...}")
+    end
+    return widgets.dom_widget(state)
+end
+
+-- the frontend opens comms on this target to restore widgets
+ilua.comm.register_target("jupyter.widget", function() end)
+
+-- the frontend asks for the state of all widgets at once
+ilua.comm.register_target("jupyter.widget.control", function(comm)
+    comm:on_msg(function(data)
+        if data.method ~= "request_states" then
+            return
+        end
+        local states, paths, buffers = {}, json_array(), {}
+        for id, widget in pairs(registry) do
+            local packed, widget_paths, widget_buffers = pack_state(widget._state)
+            states[id] = {
+                model_name = packed._model_name,
+                model_module = packed._model_module,
+                model_module_version = packed._model_module_version,
+                state = packed
+            }
+            for i, path in ipairs(widget_paths) do
+                paths[#paths + 1] = {id, "state", path[1]}
+                buffers[#buffers + 1] = widget_buffers[i]
+            end
+        end
+        comm:send({method = "update_states", states = states, buffer_paths = paths},
+            {version = PROTOCOL_VERSION}, buffers)
+    end)
+end)
     )"""";
-    auto code_result = lua.script(extend);
-    if (!code_result.valid()) {
-        sol::error err = code_result;
-        std::cerr << "failed to load string-based script into the program for xwidgets" << err.what() << std::endl;
-        throw std::runtime_error(err.what());
+
+    // the ipywidgets controls
+    const char* const controls_script = R""""(
+local widgets = ilua.widgets
+local json_array = ilua.json.array
+local merge = widgets.detail.merge
+
+local BASE = "@jupyter-widgets/base"
+local CONTROLS = "@jupyter-widgets/controls"
+local VERSION = "2.0.0"
+
+local function model(name, view, module, version)
+    return {
+        _model_name = name .. "Model", _model_module = module or CONTROLS,
+        _model_module_version = version or VERSION,
+        _view_name = view and (view .. "View"), _view_module = view and (module or CONTROLS),
+        _view_module_version = view and (version or VERSION)
+    }
+end
+
+local function style(name)
+    local state = model(name)
+    state._view_name, state._view_module, state._view_module_version = "StyleView", BASE, VERSION
+    return widgets.widget(state)
+end
+
+-- Define a control: ilua.widgets.<name>(options)
+--   style:    name of the style model, if the control has one
+--   defaults: default state
+--   setup:    function(widget) to add methods
+local function control(name, model_name, style_name, defaults, setup)
+    widgets[name] = function(options)
+        local state = merge(model(model_name, model_name), defaults or {}, options or {})
+        if style_name and state.style == nil then
+            state.style = style(style_name)
+        end
+        local widget = widgets.dom_widget(state)
+        if setup then
+            setup(widget)
+        end
+        return widget
+    end
+end
+
+-- on_<event>(callback) for events the frontend sends as custom message
+local function on_event(event)
+    return function(self, callback)
+        self:on_msg(function(content)
+            if content.event == event then
+                callback(self)
+            end
+        end)
+    end
+end
+
+-- binary values can be given as plain strings
+local function media_control(name, model_name, defaults)
+    widgets[name] = function(options)
+        local state = merge(model(model_name, model_name), defaults, options or {})
+        if type(state.value) == "string" then
+            state.value = widgets.bytes(state.value)
+        end
+        local widget = widgets.dom_widget(state)
+        local set = widget.set
+        widget.set = function(self, key, value)
+            if key == "value" and type(value) == "string" then
+                value = widgets.bytes(value)
+            end
+            set(self, key, value)
+        end
+        return widget
+    end
+end
+
+-- containers: children are widgets, add(...) appends more
+local function container(widget)
+    widget.add = function(self, ...)
+        local children = json_array()
+        for _, child in ipairs(self.children) do
+            children[#children + 1] = child
+        end
+        for _, child in ipairs({...}) do
+            children[#children + 1] = child
+        end
+        self.children = children
+    end
+end
+local function container_defaults()
+    return {children = json_array()}
+end
+
+control("button", "Button", "ButtonStyle", {description = "", disabled = false}, function(widget)
+    widget.on_click = on_event("click")
+end)
+
+control("slider", "FloatSlider", "SliderStyle", {value = 0, min = 0, max = 100, step = 1, description = ""})
+control("int_slider", "IntSlider", "SliderStyle", {value = 0, min = 0, max = 100, step = 1, description = ""})
+control("progress", "FloatProgress", "ProgressStyle", {value = 0, min = 0, max = 100, description = ""})
+widgets.progress = (function(create)
+    return function(options)
+        -- the view of the progress bar is not named after its model
+        return create(merge({_view_name = "ProgressView"}, options or {}))
+    end
+end)(widgets.progress)
+control("play", "Play", "DescriptionStyle", {value = 0, min = 0, max = 100, step = 1, interval = 100})
+
+control("checkbox", "Checkbox", "CheckboxStyle", {value = false, description = ""})
+control("togglebutton", "ToggleButton", "ToggleButtonStyle", {value = false, description = ""})
+control("valid", "Valid", "DescriptionStyle", {value = false, description = ""})
+
+control("text", "Text", "TextStyle", {value = "", description = ""}, function(widget)
+    widget.on_submit = on_event("submit")
+end)
+control("textarea", "Textarea", "TextStyle", {value = "", description = ""})
+control("password", "Password", "TextStyle", {value = "", description = ""})
+control("label", "Label", "LabelStyle", {value = ""})
+control("html", "HTML", "HTMLStyle", {value = ""})
+control("color_picker", "ColorPicker", "DescriptionStyle", {value = "black", description = ""})
+
+-- Selection widgets: `options` are the labels, `index` is the selected one
+-- (starting at 0, as in the widget protocol). selected() is the selected label,
+-- register_observer(callback) calls callback(label) when the selection changes.
+local function selection(widget)
+    widget.selected = function(self)
+        return self.index and self._options_labels[self.index + 1]
+    end
+    widget.register_observer = function(self, callback)
+        self:observe("index", function() callback(self:selected()) end)
+    end
+end
+local function selection_control(name, model_name, style_name)
+    control(name, model_name, style_name, {description = ""}, selection)
+    local create = widgets[name]
+    widgets[name] = function(options)
+        options = merge(options or {})
+        options._options_labels = json_array(options.options or options._options_labels or {})
+        options.options = nil
+        if options.index == nil and #options._options_labels > 0 then
+            options.index = 0
+        end
+        return create(options)
+    end
+end
+selection_control("dropdown", "Dropdown", "DescriptionStyle")
+selection_control("selectionslider", "SelectionSlider", "SliderStyle")
+selection_control("togglebuttons", "ToggleButtons", "ToggleButtonsStyle")
+
+media_control("image", "Image", {format = "png"})
+media_control("audio", "Audio", {format = "mp3"})
+media_control("video", "Video", {format = "mp4"})
+
+control("hbox", "HBox", nil, nil, container)
+control("vbox", "VBox", nil, nil, container)
+control("tab", "Tab", nil, nil, container)
+control("accordion", "Accordion", nil, nil, container)
+for _, name in ipairs({"hbox", "vbox", "tab", "accordion"}) do
+    local create = widgets[name]
+    widgets[name] = function(options)
+        options = merge(options or {})
+        options.children = json_array(options.children or {})
+        options.titles = json_array(options.titles or {})
+        local widget = create(options)
+        -- title of the i-th child (starting at 1)
+        widget.set_title = function(self, i, title)
+            local titles = json_array()
+            for k = 1, math.max(i, #self.titles) do
+                titles[k] = self.titles[k] or ""
+            end
+            titles[i] = title
+            self.titles = titles
+        end
+        return widget
+    end
+end
+
+-- everything printed while the output widget captures goes into the widget
+widgets.output = function(options)
+    local state = merge(model("Output", "Output", "@jupyter-widgets/output", "1.0.0"),
+        {msg_id = "", outputs = json_array()}, options or {})
+    local widget = widgets.dom_widget(state)
+    widget.capture = function(self)
+        self.msg_id = ilua.comm.detail.__parent_msg_id()
+    end
+    widget.release = function(self)
+        self.msg_id = ""
+    end
+    widget.captured = function(self, callback)
+        self:capture()
+        local ok, err = pcall(callback)
+        self:release()
+        if not ok then
+            error(err, 0)
+        end
+    end
+    return widget
+end
+
+-- keep a property of two widgets in sync in the frontend
+local function link(model_name)
+    return function(source, source_key, target, target_key)
+        return widgets.widget(merge(model(model_name), {
+            source = {source, source_key}, target = {target, target_key}
+        }))
+    end
+end
+widgets.link = link("Link")
+widgets.directional_link = link("DirectionalLink")
+    )"""";
+
+    void run(sol::state_view& lua, const char* script, const char* name)
+    {
+        sol::protected_function_result result = lua.safe_script(script, &sol::script_pass_on_error);
+        if (!result.valid())
+        {
+            sol::error err = result;
+            throw std::runtime_error(std::string("failed to set up ") + name + ": " + err.what());
+        }
     }
 }
 
-
-void register_xwidgets(sol::state_view  & lua)
+void setup_widgets(sol::state_view& lua)
 {
-    register_widget_related_types(lua);
-    register_xwidgets_impl(lua);
-    extend_xwidgets(lua);
+    run(lua, widget_script, "ilua.widgets");
+    run(lua, controls_script, "ilua.widgets controls");
 }
 
 }
-
-#undef XLUA_REGISTER_OBSERVER
-#undef XLUA_ADD_PROPERTY
-#endif

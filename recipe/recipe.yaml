@@ -1,0 +1,51 @@
+# Builds the wasm kernel from this checkout and tests it with xeus-tester.
+# Used by CI and `pixi run build-wasm32` / `pixi run build-wasm64`.
+# The released package is built in emscripten-forge/recipes.
+context:
+  version: 0.0.0.dev0
+
+package:
+  name: xeus-lua
+  version: ${{ version }}
+
+source:
+  path: ..
+
+build:
+  number: 0
+
+requirements:
+  build:
+  - ${{ compiler("cxx") }}
+  - cmake
+  - ninja
+  host:
+  - lua-static <=5.4.9
+  - nlohmann_json
+  - xeus >=6.2,<7
+  - xeus-lite-static
+
+tests:
+- package_contents:
+    files:
+    - bin/xlua.wasm
+    - bin/xlua.js
+    - share/jupyter/kernels/xlua/kernel.json
+    - share/jupyter/kernels/xlua/logo-32x32.png
+    - share/jupyter/kernels/xlua/logo-64x64.png
+- script: xeus-tester
+  files:
+    recipe:
+    - xeus_test_core.lua
+    - xeus_test_ilua.lua
+    - xeus_test_widgets.lua
+  requirements:
+    build:
+    - xeus-tester
+    - playwright  # also run the tests in a browser
+
+about:
+  license: BSD-3-Clause
+  license_file: LICENSE
+  summary: Jupyter kernel for Lua
+  homepage: https://github.com/jupyter-xeus/xeus-lua

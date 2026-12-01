@@ -8,9 +8,7 @@
 ****************************************************************************/
 
 
-#ifdef XEUS_LUA_EMSCRIPTEN_WASM_BUILD
-#include "emscripten.h"
-#else
+#ifndef __EMSCRIPTEN__
 #include <thread>
 #endif
 
@@ -51,35 +49,39 @@ void setup_xtime(sol::state_view & lua)
         return std::chrono::duration<double, std::milli>(t_end-t_start).count();
     };
 
-    time_table["sleep_ms"] = sol::overload(
-      [](const double x) {
-#ifdef XEUS_LUA_EMSCRIPTEN_WASM_BUILD
-          emscripten_sleep(x);
+    time_table["sleep_ms"] = [](const double ms) {
+        const std::chrono::duration<double, std::milli> duration(ms);
+#ifdef __EMSCRIPTEN__
+        // the kernel cannot yield to the browser (no asyncify / jspi): busy wait
+        const auto end = std::chrono::steady_clock::now() + duration;
+        while (std::chrono::steady_clock::now() < end) {}
 #else
-          std::this_thread::sleep_for(std::chrono::milliseconds(int(x+0.5)));
+        std::this_thread::sleep_for(duration);
 #endif
-      }, [](const int x) {
-#ifdef XEUS_LUA_EMSCRIPTEN_WASM_BUILD
-          emscripten_sleep(x);
-#else
-          std::this_thread::sleep_for(std::chrono::milliseconds(x));
-#endif
-    });
+    };
 
-    // patch the print function with pure lua code
+#ifdef __EMSCRIPTEN__
+    time_table["detail"]["can_schedule"] = false;
+#else
+    time_table["detail"]["can_schedule"] = true;
+#endif
+
     std::string script = R""""(
         ilua.time["scheduled_ms"] = function(n, delta_ms, f)
-            time_begin_outer = ilua.time.now()
+            if not ilua.time.detail.can_schedule then
+                error("ilua.time.scheduled_ms / scheduled_fps are not supported in the browser", 2)
+            end
+            local time_begin_outer = ilua.time.now()
             local _f = function(iter)
-                time_begin = ilua.time.now()
+                local time_begin = ilua.time.now()
 
                 -- delta since begin
                 local d_begin = ilua.time.time_delta_ms(time_begin_outer, time_begin)
 
                 f(iter, d_begin)
-                time_end = ilua.time.now()
-                delta = ilua.time.time_delta_ms(time_begin, time_end)
-                dd = delta_ms - delta
+                local time_end = ilua.time.now()
+                local delta = ilua.time.time_delta_ms(time_begin, time_end)
+                local dd = delta_ms - delta
                 if dd > 0 then
                     ilua.time.sleep_ms(dd)
                 end

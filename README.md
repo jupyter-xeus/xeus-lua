@@ -35,19 +35,35 @@ mamba install xeus-lua jupyterlab -c conda-forge
 
 ### Installing from source
 
-Or you can install it from the sources, you will first need to install dependencies
+The development setup uses [pixi](https://pixi.sh). To build the kernel, install it
+into the pixi environment and run the tests:
 
 ```bash
-mamba install cmake xeus xwidgets nlohmann_json cppzmq xtl lua  jupyterlab -c conda-forge
+pixi run test             # with Lua
+pixi run -e luajit test   # with LuaJIT
+pixi run lab              # JupyterLab with the example notebooks
 ```
 
-Then you can compile the sources (replace `$CONDA_PREFIX` with a custom installation
-prefix if need be)
+### Building the WebAssembly kernel
+
+The wasm kernel is built as a conda package against
+[emscripten-forge](https://prefix.dev/channels/emscripten-forge/6x) and tested with
+`xeus-tester` in node and in a headless browser:
 
 ```bash
-mkdir build && cd build
-cmake .. -D CMAKE_PREFIX_PATH=$CONDA_PREFIX -D CMAKE_INSTALL_PREFIX=$CONDA_PREFIX -D CMAKE_INSTALL_LIBDIR=lib
-make && make install
+pixi run -e wasm build-wasm32
+pixi run -e wasm build-wasm64
+```
+
+The recipe lives in `recipe/`, together with the `xeus_test_*.lua` files that run
+inside the wasm kernel.
+
+To try the wasm kernel in the browser, build a JupyterLite site with the wasm32
+package and the example notebooks and serve it on http://localhost:8000:
+
+```bash
+pixi run -e wasm build-wasm32
+pixi run -e lite lite-serve
 ```
 
 ## Trying it online
@@ -108,16 +124,25 @@ There are several lua kernels available:
     is implemented in python and does the communication with Lua via IPC.
   * [IPyLua](https://github.com/pakozm/IPyLua): IPyLua is a pure Lua implementation.
 
-While these implemetentations are feature rich and work very well, none of  the above supports interactive widgets.
-Since this implementation is based on [xeus](https://github.com/jupyter-xeus/xeus), we can reuse components from
-the xeus ecosystem like [xwidgets](https://github.com/jupyter-xeus/xwidgets).
+While these implemetentations are feature rich and work very well, none of the above supports interactive widgets
+or runs in the browser. `xeus-lua` is based on [xeus](https://github.com/jupyter-xeus/xeus), runs natively and as
+WebAssembly in JupyterLite, and has Jupyter comms and widgets built in.
+
+## Widgets
+
+Widgets are implemented in Lua on top of Jupyter comms (`ilua.comm`):
+
+- `ilua.widgets.anywidget({esm = ..., css = ..., <state>})` creates an [anywidget](https://anywidget.dev):
+  the frontend code of the widget is a JavaScript module in your notebook. The frontend needs the `anywidget` extension.
+- `ilua.widgets.slider`, `button`, `dropdown`, `hbox`, ... are the standard Jupyter widgets.
+
+See `notebooks/anywidget.ipynb` and `notebooks/widgets.ipynb`.
 
 ## Dependencies
 
 `xeus-lua` depends on
 
 - [xeus](https://github.com/jupyter-xeus/xeus)
-- [xwidgets](https://github.com/jupyter-xeus/xwidgets)
 - [lua](https://www.lua.org/)
 
 

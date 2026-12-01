@@ -88,7 +88,7 @@ void setup_display(
         -- if data has a mime_bundle_repr has
         -- a function mime_bundle_repr, use it to get the mimetype representation
         if type(data) == "table" and type(data.mime_bundle_repr) == "function" then
-            local success, result = pcall(function() return data:mime_bundle_repr(mimetype) end)
+            local success, result = pcall(function() return data:mime_bundle_repr() end)
             if success then
                 -- if the result is a string, we assume it is a json string with mimetype as key and encoded data as value, and we pass it to the display function
                 if type(result) == "string" then
@@ -102,7 +102,7 @@ void setup_display(
 
             else
                 -- if the mime_bundle_repr function fails, we catch the error and print it to stderr, but we dont want to fail the whole display process, so we just return nil and let the caller handle it
-                local err_msg = string.format("Error in mime_bundle_repr function for mimetype %s: %s", mimetype, result)
+                local err_msg = string.format("Error in mime_bundle_repr function: %s", result)
                 ilua.detail.__io_write_to_stream("stderr", err_msg)
                 return nil
             end
@@ -116,15 +116,17 @@ void setup_display(
 
 
     function display.display(...)
-        args = table.pack(...)
+        local args = {n = select("#", ...), ...}
         for i=1,args.n do
             local arg = args[i]
             -- if arg.display, is a function, we call it
-            if type(arg) == "table" and type(arg.display) == "function" then
+            if type(arg) == "userdata" and type(arg.display) == "function" then
                 arg:display()
             else
                 local repr = display.mime_bundle_repr(arg)
-                return ilua.display.detail._display_data(repr,"{}","{}")
+                if repr ~= nil then
+                    ilua.display.detail._display_data(repr,"{}","{}")
+                end
             end
         end
     end
@@ -165,7 +167,7 @@ void setup_display(
     local function _display_mimetype(mimetype, data)
         return {
             mime_bundle_repr = function()
-                bundle = {}
+                local bundle = {}
                 bundle[mimetype] = data
                 return ilua.json.encode(bundle)
             end

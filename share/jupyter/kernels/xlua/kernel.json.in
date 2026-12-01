@@ -1,14 +1,13 @@
 {
-  "display_name": "Lua @LUA_VERSION_STRING@ (XLua)",
+  "display_name": "@XEUS_LUA_KERNEL_DISPLAY_NAME@",
   "argv": [
       "@CMAKE_INSTALL_FULL_BINDIR@/xlua",
       "-f",
       "{connection_file}"
   ],
   "language": "lua",
-  "metadata": { 
-    "debugger": false,
-    "lua_extra_package_path": "@XLUA_LUA_EXTRA_PACKAGE_PATH@"
+  "metadata": {
+    "debugger": false
   },
   "kernel_protocol_version": "5.6.0"
 }

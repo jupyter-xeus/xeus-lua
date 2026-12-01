@@ -11,28 +11,15 @@ Build and configuration
 General Build Options
 ---------------------
 
-Building the xeus-lua library
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
 ``xeus-lua`` build supports the following options:
 
-- ``XLUA_BUILD_SHARED``: Build the xeus-lua shared library. **Enabled by default**.
-- ``XLUA_BUILD_STATIC``: Build the xeus-lua static library. **Enabled by default**.
+- ``XEUS_LUA_BUILD_SHARED``: Build the xeus-lua shared library. **Enabled by default**.
+- ``XEUS_LUA_BUILD_STATIC``: Build the xeus-lua static library. **Disabled by default**.
+- ``XEUS_LUA_BUILD_EXECUTABLE``: Build the ``xlua`` kernel executable. **Enabled by default**.
+- ``XEUS_LUA_USE_LUAJIT``: Use LuaJIT instead of Lua. **Disabled by default**.
 
-Xeus-lua must link with xeus dynamically or statically.
+The ``xlua`` executable links with the shared library if it is built, otherwise
+with the static library.
 
-- ``XLUA_USE_SHARED_XEUS``: Link with the xeus shared library (instead of the static library). **Enabled by default**.
-
-Building the kernel
-~~~~~~~~~~~~~~~~~~~
-
-The package includes an option for producing a kernel: an executable ``xlua`` 
-
-- ``XLUA_BUILD_XLUA_EXECUTABLE``: Build the xlua executable. **Enabled by default**.
-
-The executable can use a shared or a static library:
-
-- ``XLUA_USE_SHARED_XEUS_LUA``: Link xlua with the xeus-lua shared library. **Enabled by default**.
-
-If ``XLUA_USE_SHARED_XEUS_LUA`` is disabled, xlua will be linked statically with xeus-lua.
-
+When building with emscripten, the static library is built and linked into the
+WebAssembly kernel ``xlua.js`` / ``xlua.wasm``.

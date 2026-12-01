@@ -7,11 +7,6 @@
 * The full license is in the file LICENSE, distributed with this software. *
 ****************************************************************************/
 
-#ifdef __EMSCRIPTEN__
-#include <emscripten.h>
-#endif
-
-
 #include <algorithm>
 #include <string>
 #include <sstream>
@@ -46,74 +41,84 @@ namespace xlua
         return lines;
     }
 
-    bool string_starts_with(const std::string& str, const std::string& prefix) {
-        return str.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), str.begin());
-    }
-
 
     std::string trim_lines_at_end(const std::string& code) {
+        // drop empty lines and comment lines at the end of the cell,
+        // so that a trailing comment does not hide the last expression
         auto lines = splitLines(code);
-        std::vector<std::string> trimmed_lines;
-
-        for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
-            auto& line = *it;
-
-            auto first_non_whitespace = line.find_first_not_of(" \t\r\n");
-
-            // check if line is empty or only contains whitespace
-            if (first_non_whitespace == std::string::npos) {
-                continue; // skip this line
+        while (!lines.empty()) {
+            const auto first = lines.back().find_first_not_of(" \t\r\n");
+            if (first != std::string::npos && lines.back().compare(first, 2, "--") != 0) {
+                break;
             }
-            // starts with a comment -- after trimming whitespace
-            std::string trimmed_line = line;
-            trimmed_line.erase(0, trimmed_line.find_first_not_of(" \t\r\n"));
-            if (string_starts_with(trimmed_line, "--")) {
-                continue; // skip this line 
-            }
-            trimmed_lines.push_back(line);
+            lines.pop_back();
         }
-        // reverse the order of the lines back to normal
-        std::reverse(trimmed_lines.begin(), trimmed_lines.end());
-        // join the lines back together
         std::ostringstream oss;
-        for (size_t i = 0; i < trimmed_lines.size(); ++i) {
-            oss << trimmed_lines[i];
-            if (i != trimmed_lines.size() - 1) {
+        for (size_t i = 0; i < lines.size(); ++i) {
+            oss << lines[i];
+            if (i != lines.size() - 1) {
                 oss << "\n";
             }
         }
         return oss.str();
-
     }
 
-
-    bool has_valid_syntax(std::string code, sol::state_view & lua) {
-        std::string wrapped_code = "function _xeus_lua_has_valid_syntax() \n " + code + " \n end";
-        return lua.safe_script(wrapped_code, sol::script_pass_on_error).valid();
-    }
-    bool is_expression(std::string code, sol::state_view & lua) {
-        std::string wrapped_code = "function _xeus_lua_is_expression() return \n" + code + " \n end";
-        return lua.safe_script(wrapped_code, sol::script_pass_on_error).valid();
-    }
 
     // has a semicolon at the end of the code? ignore all whitespace at the end
-    bool ends_with_semicolon(const std::string & code) {
-        auto it = std::find_if(code.rbegin(), code.rend(), [](unsigned char ch) {
-            return !std::isspace(ch);
-        });
-        return it != code.rend() && *it == ';';
+    bool ends_with_semicolon(std::string code) {
+        const auto ends_with = [](const std::string & str) {
+            const auto last = str.find_last_not_of(" \t\r\n");
+            return last != std::string::npos && str[last] == ';';
+        };
+        if (ends_with(code)) {
+            return true;
+        }
+        // `x; -- comment`: ignore a comment at the end of the last line
+        const auto last_line = code.find_last_of('\n') + 1;
+        const auto comment = code.rfind("--");
+        return comment != std::string::npos && comment >= last_line && ends_with(code.substr(0, comment));
     }
 
-    std::pair<std::string, std::string> split_lua_block(std::string code) {
-        code.erase(code.find_last_not_of(" \n\r\t") + 1);
-        size_t last_nl = code.find_last_of('\n');
-        if (last_nl == std::string::npos) {
-            return {"", code};
-        }
-        std::string head = code.substr(0, last_nl);
-        std::string tail = code.substr(last_nl + 1);
+    const std::string chunk_name = "=cell";
 
-        return {head, tail};
+    // Compile a cell without running it.
+    // If the cell ends with an expression (which may span several lines),
+    // the compiled chunk returns the value of that expression and
+    // `returns_value` is set. Otherwise the cell is compiled as it is.
+    sol::load_result compile_cell(sol::state_view & lua, const std::string & code, bool & returns_value) {
+        const auto lines = splitLines(code);
+        std::string tail;
+        for (std::size_t n_head = lines.size(); n_head-- > 0;) {
+            tail = lines[n_head] + (tail.empty() ? "" : "\n") + tail;
+            // the tail must be an expression on its own ...
+            if (!lua.load("return " + tail, chunk_name).valid()) {
+                continue;
+            }
+            // ... and the head a complete chunk on its own, otherwise the
+            // `return` would end up inside a block of the head (e.g. a loop)
+            std::string head;
+            for (std::size_t i = 0; i < n_head; ++i) {
+                head += lines[i] + "\n";
+            }
+            if (!lua.load(head, chunk_name).valid()) {
+                continue;
+            }
+            // one chunk, so locals declared in the head are in scope for the tail
+            returns_value = true;
+            return lua.load(head + "return " + tail, chunk_name);
+        }
+        returns_value = false;
+        return lua.load(code, chunk_name);
+    }
+
+    // lua reports code that just stops too early with an error at <eof>
+    bool is_incomplete(sol::state_view & lua, const std::string & code) {
+        sol::load_result chunk = lua.load(code, chunk_name);
+        if (chunk.valid()) {
+            return false;
+        }
+        const std::string msg = chunk.get<sol::error>().what();
+        return msg.size() >= 7 && msg.find("<eof>", msg.size() - 7) != std::string::npos;
     }
 
     // helper function which calls 
@@ -126,7 +131,7 @@ namespace xlua
         std::string context
     ) {
         if (!result.valid()) {
-            std::string error_msg = result.template get<sol::error>().what() + context;
+            std::string error_msg = result.template get<sol::error>().what();
             auto kernel_res = xeus::create_error_reply("Execution error in " + context, error_msg, std::vector<std::string>(1,error_msg));
             if (!silent)
             {
@@ -152,7 +157,7 @@ namespace xlua
 
 
         std::string to_print;
-        if (value.get_type() == sol::type::none) {
+        if (value.get_type() == sol::type::none || value.get_type() == sol::type::lua_nil) {
             // print nothing for nil
             return;
         }
@@ -168,7 +173,8 @@ namespace xlua
         else {
             // get mimetype representation of the value
             sol::protected_function_result lua_json_str = lua["ilua"]["display"]["mime_bundle_repr"](value);
-            const std::string json_str = lua_json_str. template get<std::string>();           auto json_result = nl::json::parse(json_str);
+            const std::string json_str = lua_json_str. template get<std::string>();
+            auto json_result = nl::json::parse(json_str);
             interp.publish_execution_result(execution_count, json_result, nl::json::object());
         }
         
@@ -190,31 +196,11 @@ namespace xlua
         interpreter.publish_execution_error(error_str,error_str,std::vector<std::string>(1,error_str));
     }
 
-    int my_exception_handler (lua_State* L, sol::optional<const std::exception&> maybe_exception, sol::string_view description)
+    int my_exception_handler (lua_State* L, sol::optional<const std::exception&>, sol::string_view description)
     {
-        auto & interpreter = xeus::get_interpreter();
-        std::stringstream ss;
-        // L is the lua state, which you can wrap in a state_view if necessary
-        // maybe_exception will contain exception, if it exists
-        // description will either be the what() of the exception or a description saying that we hit the general-case catch(...)
-        ss << "An exception occurred in a function, here's what it says ";
-        if (maybe_exception) {
-            ss << "(straight from the exception): ";
-            const std::exception& ex = *maybe_exception;
-            ss << ex.what() << std::endl;
-        }
-        else {
-            ss << "(from the description parameter): ";
-            ss.write(description.data(), static_cast<std::streamsize>(description.size()));
-            ss << std::endl;
-        }
-        const auto error_str = ss.str();
-        interpreter.publish_execution_error(error_str,error_str,std::vector<std::string>(1,error_str));
-
-        // you must push 1 element onto the stack to be
-        // transported through as the error object in Lua
-        // note that Lua -- and 99.5% of all Lua users and libraries -- expects a string
-        // so we push a single string (in our case, the description of the error)
+        // A C++ exception becomes a normal lua error with the message of the
+        // exception. It is not published here: lua code may catch it with pcall,
+        // and uncaught errors are published when the cell fails.
         return sol::stack::push(L, description);
     }
 
@@ -229,17 +215,13 @@ namespace xlua
     // implemented in xjson.cpp
     void setup_json(sol::state_view & lua, interpreter & interp);
 
+    // implemented in xtime.cpp
     void setup_xtime(sol::state_view & lua);
-
-    #ifdef XLUA_WITH_XWIDGETS
+    // implemented in xcomm.cpp
+    void setup_comm(sol::state_view & lua);
+    void configure_comm();
     // implemented in xwidgets.cpp
-    void register_xwidgets(sol::state_view & lua);
-    #endif
-
-    #ifdef XLUA_WITH_XCANVAS
-    // implemented in xwidgets.cpp
-    void setup_xcanvas(sol::state_view & lua);
-    #endif
+    void setup_widgets(sol::state_view & lua);
 
     interpreter::interpreter()
     : m_allow_stdin(true)
@@ -261,6 +243,7 @@ namespace xlua
             sol::lib::table,
             sol::lib::debug,
             sol::lib::bit32,
+            sol::lib::utf8,
             sol::lib::io
             #ifndef __EMSCRIPTEN__ 
             ,
@@ -293,15 +276,9 @@ namespace xlua
             lua.script(script);  
         #endif
 
-        // add widgets
-        #ifdef XLUA_WITH_XWIDGETS
-        register_xwidgets(lua);
-        #endif
-
-        // add widgets
-        #ifdef XLUA_WITH_XCANVAS
-        setup_xcanvas(lua);
-        #endif
+        // comms and the widgets built on top of them
+        setup_comm(lua);
+        setup_widgets(lua);
     }
 
     bool interpreter::allow_stdin()const
@@ -316,6 +293,8 @@ namespace xlua
 
     void interpreter::configure_impl()
     {
+        // the comm manager only exists from here on
+        configure_comm();
     }
 
     void interpreter::execute_request_impl(send_reply_callback cb,
@@ -341,50 +320,24 @@ namespace xlua
         bool auto_print = config_table["auto_print"];
 
 
-        // split the code into head and tail, where tail is the last line of the code and head is everything before it
-        // this allows us to only auto-print the result of the last line
-        auto [head, tail] = split_lua_block(code);
-        bool everything_is_expression = is_expression(code, lua);
-        bool head_alone_valid = true;
-        bool tails_is_expression = true;
-        if(everything_is_expression) {
-            head_alone_valid = true;
-            tails_is_expression = true;
-            head = "";
-            tail = code;
-        }
-        if (!everything_is_expression) {
-            head_alone_valid = has_valid_syntax(head, lua);
-            tails_is_expression = is_expression(tail, lua);
+        bool returns_value = false;
+        sol::load_result chunk = compile_cell(lua, code, returns_value);
+        if(handle_err(*this, cb, chunk, config.silent, "syntax error")) {
+            return;
         }
 
-
-        // if either head or tail alone is invalid, then we dont attempt to do any last value printing
-        // => we just evalueate the whole block as is and print nothing
-        if(!head_alone_valid || !tails_is_expression) {
-
-            auto result = lua.safe_script(code, sol::script_pass_on_error);
-            if(handle_err(*this, cb, result, config.silent, "executing whole block" + code)) {
-                return;
-            }
-            cb(xeus::create_successful_reply());
-        }
-        else{
-            // One chunk, so locals declared in the head are in scope for the tail.
-            std::string combined = head.empty() ? "return " + tail : head + "\nreturn " + tail;
-            sol::protected_function_result tail_value = lua.safe_script(combined, sol::script_pass_on_error);
-            if(handle_err(*this, cb, tail_value, config.silent, "executing block")) {
-                return;
-            }
-
-            if(!ends_with_semicolon(tail) && auto_print) {
-                print_last_value(*this, lua, cb, tail_value, config.silent, execution_count);
-            }
-
-            cb(xeus::create_successful_reply());
-        
+        sol::protected_function function = chunk;
+        sol::protected_function_result result = function();
+        if(handle_err(*this, cb, result, config.silent, "runtime error")) {
+            return;
         }
 
+        // the value of the last expression is shown unless the cell ends with a semicolon
+        if(returns_value && auto_print && !config.silent && !ends_with_semicolon(code)) {
+            print_last_value(*this, lua, cb, result, config.silent, execution_count);
+        }
+
+        cb(xeus::create_successful_reply());
     }
 
     nl::json interpreter::complete_request_impl(
@@ -411,19 +364,32 @@ namespace xlua
     nl::json interpreter::is_complete_request_impl(const std::string& code)
     {
         sol::state_view lua(L);
-        bool is_complete = has_valid_syntax(code, lua);
-        std::string status = is_complete ? "complete" : "incomplete";
-        return xeus::create_is_complete_reply(status);
+        bool returns_value = false;
+        if (compile_cell(lua, trim_lines_at_end(code), returns_value).valid())
+        {
+            return xeus::create_is_complete_reply("complete");
+        }
+        // an unfinished statement (`function foo(`) or expression (`1 +`)
+        if (is_incomplete(lua, code) || is_incomplete(lua, "return " + code))
+        {
+            return xeus::create_is_complete_reply("incomplete");
+        }
+        return xeus::create_is_complete_reply("invalid");
     }
 
     nl::json interpreter::kernel_info_request_impl()
     {
+        sol::state_view lua(L);
+        // _VERSION is e.g. "Lua 5.4"
+        std::string lua_version = lua["_VERSION"].get_or(std::string("Lua"));
+        lua_version.erase(0, lua_version.find(' ') + 1);
+
         nl::json result = xeus::create_info_reply(
             "xlua",
-            "1.0.0",
+            XEUS_LUA_VERSION,
             "lua",
-            "14.0.0",
-            "text/x-luasrc",
+            lua_version,
+            "text/x-lua",
             ".lua"
         );
         result["banner"] = "xlua";

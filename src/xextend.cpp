@@ -20,13 +20,10 @@ void add_ilua_module(sol::state_view & lua){
         display = { _version = "0.1.0" ,
             detail = {}
         },
-        widgets = {
+        comm = {
             detail = {}
         },
-        canvas = {
-            color = {},
-            detail = {}
-        },
+        widgets = {},
         config = {
             printer = "pprint",
             auto_print = true

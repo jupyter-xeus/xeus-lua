@@ -67,9 +67,6 @@ namespace xlua
 
         nl::json interrupt_request_impl() override;
 
-        void redirect_output();
-
-
     private:
 
         // sol::state lua;

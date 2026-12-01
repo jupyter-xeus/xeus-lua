@@ -11,13 +11,108 @@
 #include <string>
 #include <iostream>
 
+#include <cmath>
+
 #include "sol/sol.hpp"
 #include "xeus-lua/xinterpreter.hpp"
 #include "nlohmann/json.hpp"
+#include "xjson.hpp"
 namespace nl = nlohmann;
 
 namespace xlua
 {
+
+nl::json lua_to_json(const sol::object& object)
+{
+    switch (object.get_type())
+    {
+        case sol::type::boolean:
+            return object.as<bool>();
+        case sol::type::number:
+        {
+            // whole numbers are sent as integers
+            const double d = object.as<double>();
+            if (d == std::floor(d) && std::abs(d) < 9007199254740992.0)
+            {
+                return static_cast<std::int64_t>(d);
+            }
+            return d;
+        }
+        case sol::type::string:
+            return object.as<std::string>();
+        case sol::type::table:
+        {
+            sol::table table = object;
+            bool is_array = table.size() > 0;
+            sol::optional<sol::table> metatable = table[sol::metatable_key];
+            if (metatable)
+            {
+                is_array = is_array || (*metatable)["__jsontype"].get_or(std::string()) == "array";
+            }
+            if (is_array)
+            {
+                nl::json j = nl::json::array();
+                for (std::size_t i = 1; i <= table.size(); ++i)
+                {
+                    j.push_back(lua_to_json(table[i]));
+                }
+                return j;
+            }
+            nl::json j = nl::json::object();
+            for (const auto& kv : table)
+            {
+                if (kv.first.get_type() != sol::type::string)
+                {
+                    throw std::runtime_error("json: only string keys are allowed in objects");
+                }
+                j[kv.first.as<std::string>()] = lua_to_json(kv.second);
+            }
+            return j;
+        }
+        case sol::type::lua_nil:
+        case sol::type::none:
+            return nullptr;
+        default:
+            throw std::runtime_error("json: cannot convert a lua value of this type");
+    }
+}
+
+sol::object json_to_lua(lua_State* L, const nl::json& j)
+{
+    sol::state_view lua(L);
+    switch (j.type())
+    {
+        case nl::json::value_t::boolean:
+            return sol::make_object(L, j.get<bool>());
+        case nl::json::value_t::number_integer:
+        case nl::json::value_t::number_unsigned:
+            return sol::make_object(L, j.get<std::int64_t>());
+        case nl::json::value_t::number_float:
+            return sol::make_object(L, j.get<double>());
+        case nl::json::value_t::string:
+            return sol::make_object(L, j.get<std::string>());
+        case nl::json::value_t::array:
+        {
+            sol::table table = lua.create_table();
+            for (std::size_t i = 0; i < j.size(); ++i)
+            {
+                table[i + 1] = json_to_lua(L, j[i]);
+            }
+            return table;
+        }
+        case nl::json::value_t::object:
+        {
+            sol::table table = lua.create_table();
+            for (auto it = j.begin(); it != j.end(); ++it)
+            {
+                table[it.key()] = json_to_lua(L, it.value());
+            }
+            return table;
+        }
+        default:
+            return sol::make_object(L, sol::lua_nil);
+    }
+}
 
 void setup_json(
   sol::state_view & lua,
@@ -29,7 +124,17 @@ void setup_json(
     sol::table json_table = ilua_table["json"];
     sol::table detail_table = json_table["detail"];
 
-    //auto self = &interp;
+    // json string -> lua value
+    json_table.set_function("decode", [](sol::this_state L, const std::string & encoded){
+        return json_to_lua(L, nl::json::parse(encoded));
+    });
+
+    // mark a table as json array, needed for empty arrays
+    lua.safe_script(R"(
+        function ilua.json.array(t)
+            return setmetatable(t or {}, {__jsontype = "array"})
+        end
+    )");
 
     detail_table.set_function("string_encoder",[](
         const std::string & unencoded
@@ -54,6 +159,7 @@ local stringify_encoded_array
 local key_to_string
 local json_encoder_impl
 local table_encoder
+local encode_kv_pair
 
 is_array = function(t)
   if #t == 0 then 
@@ -85,7 +191,7 @@ end
 
 
 encode_kv_pair = function(key, value, cycle_detection)
-    str_key = key_to_string(key)
+    local str_key = key_to_string(key)
     return json_encoder_impl(str_key, cycle_detection) .. ":" .. json_encoder_impl(value, cycle_detection)
 end
 
