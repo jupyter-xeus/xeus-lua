@@ -22,7 +22,7 @@ requirements:
   host:
   - lua-static <=5.4.9
   - nlohmann_json
-  - xeus >=6.2,<7
+  - xeus >=7.0,<8
   - xeus-lite-static
 
 tests:
